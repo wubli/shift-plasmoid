@@ -1,7 +1,9 @@
+import "./lib"
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kcmutils as KCMUtils
 import org.kde.kirigamiaddons.formcard as FormCard
+import org.kde.plasma.plasmoid
 
 KCMUtils.SimpleKCM {
     id: root
@@ -19,6 +21,11 @@ KCMUtils.SimpleKCM {
     property alias cfg_work_start_minutes: work_start_minutes.value
     property alias cfg_work_end_minutes: work_end_minutes.value
     property alias cfg_work_weekdays_only: work_weekdays_only.checked
+
+    SettingsDraft {
+        configuration: Plasmoid.configuration
+        page: root
+    }
 
     function clockText(minutes) {
         return Qt.formatTime(new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60), Locale.ShortFormat);

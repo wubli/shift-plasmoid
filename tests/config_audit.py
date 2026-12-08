@@ -61,7 +61,8 @@ def main():
     # on a settings page is exactly the silent mistake this script exists for.
     used = {}
     for qml in applet_qml + list(UI.glob("lib/*.qml")):
-        for name in re.findall(r"configuration\.([A-Za-z_0-9]+)", read(qml)):
+        for name in re.findall(r'configuration\.([A-Za-z_0-9]+)|\bsetting\("([A-Za-z_0-9]+)"', read(qml)):
+            name = next(part for part in name if part)
             used.setdefault(name, set()).add(qml.name)
 
     read_anywhere = dict(used)
@@ -70,6 +71,13 @@ def main():
             read_anywhere.setdefault(name, set()).add(page.name)
 
     failures = []
+
+    bridge_keys = set(re.findall(r'"([a-z][a-z0-9_]+)"', read(UI / "lib/shiftSettings.js")))
+    if bridge_keys != keys - INTERNAL:
+        failures.append(
+            "shared settings bridge differs from main.xml:\n    "
+            + ", ".join(sorted(bridge_keys ^ (keys - INTERNAL)))
+        )
 
     orphan_aliases = sorted(set(exposed) - keys)
     if orphan_aliases:

@@ -1,3 +1,4 @@
+import "." as Shift
 import "./lib"
 import "./lib/cycle.js" as Cycle
 import QtQml
@@ -10,55 +11,30 @@ import org.kde.plasma.plasmoid
 PlasmoidItem {
     id: root
 
-    readonly property var workHours: ({
-        enabled: plasmoid.configuration.work_hours_enabled,
-        startMinutes: plasmoid.configuration.work_start_minutes,
-        endMinutes: plasmoid.configuration.work_end_minutes,
-        weekdaysOnly: plasmoid.configuration.work_weekdays_only
-    })
-    readonly property bool offHours: !Cycle.inWorkHours(new Date(nowMs), workHours)
-    readonly property var cfg: ({
-        sitMinutes: plasmoid.configuration.sit_minutes,
-        standMinutes: plasmoid.configuration.stand_minutes,
-        offHours: offHours
-    })
-    readonly property bool deskEnabled: plasmoid.configuration.desk_enabled
-    readonly property int goalMinutes: plasmoid.configuration.daily_goal_minutes
+    // The cycle, the stats, the desk and the reminders live in ShiftController, once for
+    // every Shift widget in the session; this widget shows them and passes clicks on.
+    readonly property var controller: Shift.ShiftController
+    readonly property var desk: controller.desk
 
-    // The cycle and the standing history are plain objects from cycle.js. Each change
-    // assigns a new object, which is what makes the bindings below re-evaluate.
-    property var cycle: Cycle.fresh("sit")
-    property var history: ({})
-    property real nowMs: Date.now()
-    property real lastTickMs: Date.now()
-    // Standing time not yet written to config. Writing every second would rewrite the
-    // applet's config file every second.
-    property real unsavedStandMs: 0
-
-    // Do Not Disturb, as the notification server reports it. Reminders wait while it is on.
-    property bool dndActive: false
-    // A reminder held back by Do Not Disturb, shown once it ends.
-    property bool pendingRemind: false
-    readonly property string dndCmd: "dbus-send --session --print-reply=literal --dest=org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.DBus.Properties.Get string:org.freedesktop.Notifications string:Inhibited"
-    readonly property string lockCmd: "dbus-send --session --print-reply=literal --dest=org.freedesktop.ScreenSaver /ScreenSaver org.freedesktop.ScreenSaver.GetActive"
-
-    readonly property string status: Cycle.status(cycle, nowMs, { offHours: offHours })
-    // Not counting toward a switch: the panel drops the ring and dims the figure.
-    readonly property bool idle: status === "away" || status === "paused" || status === "off"
-    readonly property bool switchDue: status === "due"
-    readonly property real remainingMs: Cycle.remainingMs(cycle, cfg)
-    // Changes once a day, unlike nowMs, so what depends on the day alone - the streak,
-    // the chart's days - is not recomputed every second.
-    readonly property string todayKey: Cycle.dayKey(new Date(nowMs))
-    readonly property real todayMinutes: Cycle.minutesOn(history, todayKey) + unsavedStandMs / 60000
-    readonly property int streakDays: Cycle.streak(history, Cycle.parseDayKey(todayKey), goalMinutes)
-    // The last week for the chart. Today's bar takes the live todayMinutes separately, so
-    // the chart's delegates are not rebuilt every second.
-    readonly property var weekDays: Cycle.lastDays(history, Cycle.parseDayKey(todayKey), 7)
-
-    property real lastNotifiedMs: 0
-    // While a switch is due and ignored, ask again this often.
-    readonly property real renotifyMs: 10 * 60 * 1000
+    readonly property var workHours: controller.workHours
+    readonly property var cfg: controller.cfg
+    readonly property bool deskEnabled: controller.deskEnabled
+    readonly property int goalMinutes: controller.goalMinutes
+    readonly property var cycle: controller.cycle
+    readonly property real nowMs: controller.nowMs
+    readonly property bool dndActive: controller.dndActive
+    readonly property string status: controller.status
+    readonly property bool idle: controller.idle
+    readonly property bool switchDue: controller.switchDue
+    readonly property real remainingMs: controller.remainingMs
+    readonly property real todayMinutes: controller.todayMinutes
+    readonly property int streakDays: controller.streakDays
+    readonly property var weekDays: controller.weekDays
+    readonly property string pendingPosition: controller.pendingPosition
+    readonly property bool deskOffline: controller.deskOffline
+    readonly property bool showNextArrow: controller.showNextArrow
+    readonly property url postureIcon: controller.postureIcon
+    readonly property url nextArrowIcon: controller.nextArrowIcon
 
     // Theme colours are read here and only here, then handed to the views; see
     // tests/theme_audit.py for why per-delegate reads are not allowed.
@@ -73,24 +49,6 @@ PlasmoidItem {
     // The panel is translucent, and the accent blue measured 1.18:1 against it, so the
     // panel ring is drawn in the text colour like the other panel icons.
     readonly property color panelRingColor: switchDue ? themeDueColor : themeTextColor
-
-    readonly property string iconName: {
-        if (status === "away")
-            return "system-lock-screen";
-        if (status === "paused" || status === "off")
-            return "media-playback-pause";
-        // Installed into the icon theme by `make install`; see the Makefile.
-        return cycle.position === "stand" ? "com.dv.stand-stand" : "com.dv.stand-sit";
-    }
-
-    // The posture now. Once a switch is due, the panel shows where to go instead.
-    readonly property url postureIcon: Qt.resolvedUrl(cycle.position === "stand" ? "../icons/person-stand.svg" : "../icons/person-sit.svg")
-    readonly property url nextArrowIcon: Qt.resolvedUrl("../icons/arrow-next.svg")
-    // A switch asked for while the desk was out of reach: the user has to make it with the
-    // desk's own buttons, so the count carries on in the old position until they confirm.
-    property string pendingPosition: ""
-    readonly property bool deskOffline: deskEnabled && !desk.reachable
-    readonly property bool showNextArrow: switchDue || status === "snoozed" || pendingPosition !== ""
 
     function statusText() {
         switch (status) {
@@ -145,179 +103,9 @@ PlasmoidItem {
         return isNaN(desk.heightCm) ? i18n("Desk height unknown") : i18n("Desk at %1 cm", Math.round(desk.heightCm));
     }
 
-    // The user asked to be in `position`. With a desk, the desk moves and its height,
-    // read back afterwards, moves the cycle. Without one, the click is the record.
-    // A desk that does not answer cannot be the record, and neither can the request: the
-    // switch waits for the user to say they made it.
-    function goTo(position) {
-        if (!deskEnabled)
-            setPosition(position);
-        else if (desk.reachable)
-            desk.moveTo(position);
-        else
-            awaitManualSwitch(position);
-    }
-
-    function awaitManualSwitch(position) {
-        if (position === cycle.position) {
-            pendingPosition = "";
-            return;
-        }
-        pendingPosition = position;
-        if (!plasmoid.configuration.notification_enabled)
-            return;
-        notifications.notifyActions(position === "stand"
-            ? i18n("The desk is not reachable. Raise it with its own buttons, then press Done.")
-            : i18n("The desk is not reachable. Lower it with its own buttons, then press Done."), [
-            { label: i18n("Done"), action: root.confirmPending },
-            { label: i18n("Cancel"), action: root.cancelPending }
-        ], position === "stand" ? "go-up" : "go-down");
-    }
-
-    function confirmPending() {
-        if (pendingPosition)
-            setPosition(pendingPosition);
-        pendingPosition = "";
-    }
-
-    function cancelPending() {
-        pendingPosition = "";
-    }
-
-    function setPosition(position) {
-        pendingPosition = "";
-        if (position === cycle.position)
-            return;
-        flushStanding();
-        cycle = Cycle.moveTo(cycle, position);
-        lastNotifiedMs = 0;
-        saveCycle();
-    }
-
-    function snooze() {
-        cycle = Cycle.snooze(cycle, Date.now(), plasmoid.configuration.snooze_minutes);
-        saveCycle();
-    }
-
-    // minutes <= 0 pauses until resume().
-    function pause(minutes) {
-        cycle = Cycle.pause(cycle, Date.now(), minutes);
-        saveCycle();
-    }
-
-    function resume() {
-        cycle = Cycle.resume(cycle);
-        saveCycle();
-    }
-
-    function saveCycle() {
-        plasmoid.configuration.cycle_state = Cycle.serialize(cycle, Date.now());
-    }
-
-    function flushStanding() {
-        if (unsavedStandMs <= 0)
-            return;
-        // Credited to the day it is flushed on. Flushed every minute, so at most a
-        // minute of a session spanning midnight lands on the wrong day.
-        history = Cycle.addStanding(history, Cycle.dayKey(new Date()), unsavedStandMs, 90);
-        unsavedStandMs = 0;
-        plasmoid.configuration.stand_history = JSON.stringify(history);
-    }
-
-    function tick() {
-        var now = Date.now();
-        var dt = now - lastTickMs;
-        lastTickMs = now;
-        if (Cycle.countsStanding(cycle, now, offHours) && dt > 0 && dt <= Cycle.MAX_TICK_MS)
-            unsavedStandMs += dt;
-        cycle = Cycle.advance(cycle, now, dt, cfg);
-        nowMs = now;
-        // Not while a switch is waiting for its Done: the user is already on it.
-        if (switchDue && !pendingPosition && lastNotifiedMs && now - lastNotifiedMs >= renotifyMs)
-            remind();
-    }
-
-    function remind() {
-        lastNotifiedMs = Date.now();
-        if (dndActive) {
-            pendingRemind = true;
-            return;
-        }
-        var standing = cycle.position === "stand";
-        if (plasmoid.configuration.sfx_enabled && plasmoid.configuration.sfx_filepath)
-            sfx.play(plasmoid.configuration.sfx_filepath, plasmoid.configuration.sound_volume / 100);
-        if (!plasmoid.configuration.notification_enabled)
-            return;
-        var target = standing ? "sit" : "stand";
-        notifications.notifyActions(standing ? i18n("Time to sit down.") : i18n("Time to stand up."), [
-            { label: standing ? i18n("Sit now") : i18n("Stand now"), action: function() { root.goTo(target); } },
-            { label: i18n("Snooze %1 min", plasmoid.configuration.snooze_minutes), action: root.snooze }
-        ], standing ? "go-down" : "go-up");
-    }
-
-    onSwitchDueChanged: {
-        if (!switchDue) {
-            pendingRemind = false;
-            return;
-        }
-        actOnDue();
-    }
-
-    onDndActiveChanged: {
-        if (dndActive || !pendingRemind)
-            return;
-        pendingRemind = false;
-        if (switchDue)
-            actOnDue();
-    }
-
-    function actOnDue() {
-        // A desk moving by itself mid-presentation is worse than a notification.
-        if (dndActive) {
-            pendingRemind = true;
-            return;
-        }
-        // Counted as the reminder, so a move that fails or leaves the desk where it was
-        // is followed by the usual nagging rather than a switch due forever in silence.
-        if (deskEnabled && desk.reachable && plasmoid.configuration.auto_move_enabled && desk.moveTo(Cycle.opposite(cycle.position))) {
-            lastNotifiedMs = Date.now();
-            return;
-        }
-        remind();
-    }
-
-    // A desk that is off or out of range fails every poll, so a read failure notifies once
-    // per run of failures, and only as a notification would: not with notifications off,
-    // and not during Do Not Disturb. A failed move was asked for, so it always says so -
-    // and when the switch is due, it is followed by the reminder the move stood in for.
-    // A desk out of reach is shown on the panel and in the popup, not announced as an
-    // error. A move the desk never got waits for the user to make it by hand and confirm.
-    // What still notifies is a desk that answers but will not go: stopped short by
-    // something in the way, or a command that does not exist.
-    function reportDeskFailure(what, detail) {
-        console.warn("Stand:", what, "failed:", detail);
-        if (what === "height")
-            return;
-        if (!desk.reachable) {
-            awaitManualSwitch(desk.target);
-            return;
-        }
-        if (plasmoid.configuration.notification_enabled && !dndActive)
-            errorNotifications.notify(i18n("Could not move the desk: %1", detail), "", null, "dialog-warning");
-        if (switchDue)
-            remind();
-    }
-
-    onOffHoursChanged: {
-        if (!offHours) {
-            cycle = Cycle.startDay(cycle);
-            saveCycle();
-        }
-    }
-
     switchWidth: Kirigami.Units.gridUnit * 10
     switchHeight: Kirigami.Units.gridUnit * 10
-    Plasmoid.icon: iconName
+    Plasmoid.icon: controller.iconName
     toolTipMainText: statusText()
     toolTipSubText: countdownText() + "\n" + todayText()
         + (pendingPosition ? "\n" + (pendingPosition === "stand"
@@ -331,110 +119,14 @@ PlasmoidItem {
         Qt.callLater(function() {
             root.paletteReady = true;
         });
-        var now = Date.now();
-        cycle = Cycle.restore(plasmoid.configuration.cycle_state, now);
-        history = Cycle.parseHistory(plasmoid.configuration.stand_history);
-        nowMs = now;
-        lastTickMs = now;
-        if (deskEnabled)
-            desk.readHeight();
     }
 
-    Timer {
-        interval: 1000
-        running: true
-        repeat: true
-        onTriggered: root.tick()
-    }
-
-    // Flushes the standing time and the cycle, so a crash or restart loses at most a minute.
-    Timer {
-        interval: 60 * 1000
-        running: true
-        repeat: true
-        onTriggered: {
-            root.flushStanding();
-            root.saveCycle();
-        }
-    }
-
-    // GetSessionIdleTime would be the better signal, but KDE's Wayland session answers it
-    // with NotSupported, so the lock is what marks the user as gone. Plasma locks after
-    // its own idle timeout, so in practice this follows idleness too.
-    Timer {
-        interval: 15 * 1000
-        running: plasmoid.configuration.away_on_lock_enabled
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: executable.exec(root.lockCmd, function(cmd, exitCode, exitStatus, stdout) {
-            if (exitCode !== 0)
-                return;
-            var locked = /true/.test(stdout);
-            if (locked && !root.cycle.awaySinceMs) {
-                root.flushStanding();
-                root.cycle = Cycle.leave(root.cycle, Date.now());
-            } else if (!locked && root.cycle.awaySinceMs) {
-                root.cycle = Cycle.returnAt(root.cycle, Date.now());
-                root.lastNotifiedMs = 0;
-                if (root.deskEnabled)
-                    desk.readHeight();
-            }
-        })
-    }
-
-    Timer {
-        interval: 30 * 1000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: executable.exec(root.dndCmd, function(cmd, exitCode, exitStatus, stdout) {
-            // No notification server, or one without the property: nothing to wait for.
-            root.dndActive = exitCode === 0 && /true/.test(stdout);
-        })
-    }
-
-    onCycleChanged: {
-        // Turning the lock check off mid-absence must not leave the cycle paused for good.
-        if (cycle.awaySinceMs && !plasmoid.configuration.away_on_lock_enabled)
-            cycle = Cycle.returnAt(cycle, Date.now());
-    }
-
-    Timer {
-        interval: plasmoid.configuration.desk_poll_seconds * 1000
-        running: root.deskEnabled && !root.cycle.awaySinceMs
-        repeat: true
-        onTriggered: desk.readHeight()
-    }
-
-    Desk {
-        id: desk
-
-        sitCmd: plasmoid.configuration.desk_sit_cmd
-        standCmd: plasmoid.configuration.desk_stand_cmd
-        heightCmd: plasmoid.configuration.desk_height_cmd
-        sitHeightCm: plasmoid.configuration.sit_height_cm
-        standHeightCm: plasmoid.configuration.stand_height_cm
-        // The height is the truth, so it settles any switch still waiting for a Done.
-        onHeightRead: cm => root.setPosition(Cycle.positionFromHeight(cm, sitHeightCm, standHeightCm))
-        onFailed: (what, detail) => root.reportDeskFailure(what, detail)
-    }
-
-    ExecUtil {
-        id: executable
-    }
-
-    Sfx {
-        id: sfx
-    }
-
-    NotificationManager {
-        id: notifications
-    }
-
-    // Its own notification, so an error does not replace a reminder and take its
-    // Stand now / Snooze buttons with it.
-    NotificationManager {
-        id: errorNotifications
+    // Attaches this widget to the shared session: the settings it was configured with,
+    // the stored state, and the count of widgets that keeps the controller running.
+    PanelSettings {
+        configuration: Plasmoid.configuration
+        session: ShiftSession
+        controller: root.controller
     }
 
     compactRepresentation: MouseArea {
@@ -452,9 +144,9 @@ PlasmoidItem {
             if (mouse.button === Qt.MiddleButton) {
                 // With a switch waiting for its Done, a second middle click is the Done.
                 if (root.pendingPosition)
-                    root.confirmPending();
-                else if (!desk.moving)
-                    root.goTo(Cycle.opposite(root.cycle.position));
+                    root.controller.confirmPending();
+                else if (!root.desk.moving)
+                    root.controller.goTo(Cycle.opposite(root.cycle.position));
                 return;
             }
             root.expanded = !root.expanded;
@@ -472,7 +164,7 @@ PlasmoidItem {
             colorBackground: root.themeTrackColor
             // The tool reports nothing until the desk stops, so the ring says "moving"
             // rather than how far.
-            indeterminate: desk.moving
+            indeterminate: root.desk.moving
             visible: !root.idle
         }
 
@@ -562,7 +254,7 @@ PlasmoidItem {
                     showBackground: true
                     colorCircle: root.ringColor
                     colorBackground: root.themeTrackColor
-                    indeterminate: desk.moving
+                    indeterminate: root.desk.moving
 
                     Kirigami.Icon {
                         anchors.centerIn: parent
@@ -606,12 +298,12 @@ PlasmoidItem {
                     Kirigami.Action {
                         text: i18n("Done")
                         icon.name: "dialog-ok"
-                        onTriggered: root.confirmPending()
+                        onTriggered: root.controller.confirmPending()
                     },
                     Kirigami.Action {
                         text: i18n("Cancel")
                         icon.name: "dialog-cancel"
-                        onTriggered: root.cancelPending()
+                        onTriggered: root.controller.cancelPending()
                     }
                 ]
             }
@@ -627,8 +319,8 @@ PlasmoidItem {
                     icon.color: root.themeTextColor
                     text: root.deskOffline ? i18n("I'm sitting") : i18n("Sit")
                     highlighted: root.cycle.position === "sit"
-                    enabled: !desk.moving
-                    onClicked: root.deskOffline ? root.setPosition("sit") : root.goTo("sit")
+                    enabled: !root.desk.moving
+                    onClicked: root.deskOffline ? root.controller.setPosition("sit") : root.controller.goTo("sit")
                 }
 
                 PlasmaComponents.Button {
@@ -637,8 +329,8 @@ PlasmoidItem {
                     icon.color: root.themeTextColor
                     text: root.deskOffline ? i18n("I'm standing") : i18n("Stand")
                     highlighted: root.cycle.position === "stand"
-                    enabled: !desk.moving
-                    onClicked: root.deskOffline ? root.setPosition("stand") : root.goTo("stand")
+                    enabled: !root.desk.moving
+                    onClicked: root.deskOffline ? root.controller.setPosition("stand") : root.controller.goTo("stand")
                 }
             }
 
@@ -649,8 +341,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     visible: root.switchDue
                     icon.name: "chronometer-pause"
-                    text: i18n("Snooze %1 min", plasmoid.configuration.snooze_minutes)
-                    onClicked: root.snooze()
+                    text: i18n("Snooze %1 min", root.controller.setting("snooze_minutes", 10))
+                    onClicked: root.controller.snooze()
                 }
 
                 PlasmaComponents.Button {
@@ -658,7 +350,7 @@ PlasmoidItem {
                     visible: root.status === "paused"
                     icon.name: "media-playback-start"
                     text: i18n("Resume")
-                    onClicked: root.resume()
+                    onClicked: root.controller.resume()
                 }
 
                 PlasmaComponents.Button {
@@ -677,22 +369,22 @@ PlasmoidItem {
 
                         PlasmaComponents.MenuItem {
                             text: i18n("For 30 minutes")
-                            onTriggered: root.pause(30)
+                            onTriggered: root.controller.pause(30)
                         }
 
                         PlasmaComponents.MenuItem {
                             text: i18n("For 1 hour")
-                            onTriggered: root.pause(60)
+                            onTriggered: root.controller.pause(60)
                         }
 
                         PlasmaComponents.MenuItem {
                             text: i18n("For 2 hours")
-                            onTriggered: root.pause(120)
+                            onTriggered: root.controller.pause(120)
                         }
 
                         PlasmaComponents.MenuItem {
                             text: i18n("Until I resume")
-                            onTriggered: root.pause(0)
+                            onTriggered: root.controller.pause(0)
                         }
                     }
                 }
@@ -755,27 +447,27 @@ PlasmoidItem {
 
                 PlasmaComponents.Label {
                     Layout.fillWidth: true
-                    text: !desk.moving && !desk.reachable ? i18n("Desk not reachable. Switches wait for you to confirm them.")
-                        : !desk.moving ? root.heightText()
-                        : desk.attempt > 1 ? i18n("Desk stopped short, trying again (%1 of %2)…", desk.attempt, desk.maxAttempts)
-                        : isNaN(desk.startCm) ? i18n("Desk moving…")
-                        : i18n("Moving %1 → %2 cm…", Math.round(desk.startCm), Math.round(desk.targetCm))
+                    text: !root.desk.moving && !root.desk.reachable ? i18n("Desk not reachable. Switches wait for you to confirm them.")
+                        : !root.desk.moving ? root.heightText()
+                        : root.desk.attempt > 1 ? i18n("Desk stopped short, trying again (%1 of %2)…", root.desk.attempt, root.desk.maxAttempts)
+                        : isNaN(root.desk.startCm) ? i18n("Desk moving…")
+                        : i18n("Moving %1 → %2 cm…", Math.round(root.desk.startCm), Math.round(root.desk.targetCm))
                     wrapMode: Text.Wrap
                 }
 
                 PlasmaComponents.Button {
-                    visible: !desk.reachable && !desk.moving
-                    enabled: !desk.reading
+                    visible: !root.desk.reachable && !root.desk.moving
+                    enabled: !root.desk.reading
                     icon.name: "view-refresh"
                     text: i18n("Try again")
-                    onClicked: desk.readHeight()
+                    onClicked: root.desk.readHeight()
                 }
 
                 PlasmaComponents.Button {
-                    visible: desk.moving && desk.attempt > 1
+                    visible: root.desk.moving && root.desk.attempt > 1
                     icon.name: "process-stop"
                     text: i18n("Stop retrying")
-                    onClicked: desk.cancel()
+                    onClicked: root.desk.cancel()
                 }
             }
         }

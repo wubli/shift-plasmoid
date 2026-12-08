@@ -62,6 +62,15 @@ make uninstall   # removes the widget and its icons
 
 Then add **Shift** to a panel or the desktop.
 
+You can add Shift to more than one panel. Every copy in the same Plasma session shows and
+controls the same timer, standing history, and desk. Settings changed from either panel
+apply to all copies. Nothing is sent to another computer.
+
+On upgrade, Shift imports the first loaded widget's existing settings and history. If you
+already have several independent copies with different histories, keep the one you want to
+import before upgrading; Shift does not add their standing totals together. After that,
+removing a copy does not delete the shared history.
+
 Besides the widget, `make install` puts its icons in
 `~/.local/share/icons/hicolor/scalable/apps/`, because Plasma looks a widget's icon up by
 name. Installed from a `.plasmoid` file instead, the widget works and Add Widgets shows its
@@ -163,8 +172,9 @@ cycle and stats, `desk.js` for building desk commands and reading their output.
 To try changes without touching the installed copy:
 
 ```sh
-XDG_DATA_HOME=/tmp/stand-test make install
-XDG_DATA_HOME=/tmp/stand-test plasmawindowed com.dv.stand
+XDG_DATA_HOME=/tmp/stand-test/data make install
+XDG_DATA_HOME=/tmp/stand-test/data XDG_CONFIG_HOME=/tmp/stand-test/config \
+  plasmawindowed com.dv.stand
 ```
 
 QML errors show up in `journalctl --user -f`.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**One Shift across your panels.** Add a copy on another screen to see the same timer and
+standing history or change the same settings. Only one timer sends reminders and controls
+the desk, and nothing is synced off this computer.
+
 The project moved to https://github.com/divinae/shift-plasmoid. The widget's website link
 points there now.
 

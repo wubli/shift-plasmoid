@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCMUtils
 import org.kde.kirigamiaddons.formcard as FormCard
+import org.kde.plasma.plasmoid
 
 KCMUtils.SimpleKCM {
     id: root
@@ -18,6 +19,11 @@ KCMUtils.SimpleKCM {
     property alias cfg_stand_height_cm: stand_height_cm.value
     property alias cfg_desk_poll_seconds: desk_poll_seconds.value
     property alias cfg_auto_move_enabled: auto_move_enabled.checked
+
+    SettingsDraft {
+        configuration: Plasmoid.configuration
+        page: root
+    }
 
     property string testResult: ""
     property string sitSaveResult: ""

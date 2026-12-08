@@ -1,0 +1,7 @@
+singleton ShiftController ShiftController.qml
+Desk Desk.qml
+FormPathDelegate FormPathDelegate.qml
+NotificationManager NotificationManager.qml
+ProgressCircle ProgressCircle.qml
+Sfx Sfx.qml
+WeekChart WeekChart.qml

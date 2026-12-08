@@ -47,6 +47,9 @@ Item {
     // the read is done: two connections at once can fail, and the read-back after the move
     // would otherwise reuse the command still in flight.
     property string queuedPosition: ""
+    // The move under way, or queued, was started by the applet rather than asked for by
+    // the user, so turning automatic moves off has to stop it.
+    property bool automatic: false
 
     function readHeight() {
         if (reading || moving || !heightCmd)
@@ -82,11 +85,13 @@ Item {
     }
 
     // Returns whether a move was started (or queued behind a read), so the caller can
-    // fall back to a reminder when the desk cannot be asked to move.
-    function moveTo(position) {
+    // fall back to a reminder when the desk cannot be asked to move. isAutomatic marks a
+    // move nobody clicked for; see `automatic`.
+    function moveTo(position, isAutomatic) {
         var template = position === "stand" ? standCmd : sitCmd;
         if (moving || !template)
             return false;
+        automatic = isAutomatic === true;
         if (reading) {
             moving = true;
             queuedPosition = position;
@@ -150,7 +155,7 @@ Item {
         if (isNaN(cm)) {
             // The desk did not answer after the move, so whether it moved is unknown.
             finish();
-            failed("move", lastMoveError || i18n("The desk did not answer."));
+            failed("move", lastMoveError || i18nText("The desk did not answer."));
             return;
         }
         var next = DeskLogic.afterMove(targetCm, cm, heightBeforeCm, attempt, stalls, {
@@ -162,7 +167,7 @@ Item {
             return;
         }
         if (next === "stuck") {
-            failed("move", lastMoveError || i18n("The desk stopped at %1 cm, short of %2 cm.", Math.round(cm), Math.round(targetCm)));
+            failed("move", lastMoveError || i18nText("The desk stopped at %1 cm, short of %2 cm.", Math.round(cm), Math.round(targetCm)));
             finish();
             return;
         }
@@ -173,17 +178,30 @@ Item {
 
     function finish() {
         moving = false;
+        automatic = false;
         attempt = 0;
+    }
+
+    // The desk lives in ShiftController, a singleton in the shell's shared engine, where
+    // i18n() may not be in scope. A failure has to be reported either way, so without it
+    // the string goes out untranslated, with %1 and %2 filled in.
+    function i18nText(text, a1, a2) {
+        try {
+            if (typeof i18n === "function")
+                return a1 === undefined ? i18n(text) : a2 === undefined ? i18n(text, a1) : i18n(text, a1, a2);
+        } catch (e) {
+        }
+        return text.replace("%1", "" + a1).replace("%2", "" + a2);
     }
 
     // The useful line out of a failure, for a notification. timeout exits 124.
     function detail(exitCode, stdout, stderr) {
         if (exitCode === 124)
-            return i18n("The desk did not answer in time.");
+            return i18nText("The desk did not answer in time.");
         if (exitCode === 127)
-            return i18n("The desk command was not found.");
+            return i18nText("The desk command was not found.");
         var lines = (("" + stderr).trim() || ("" + stdout).trim()).split("\n");
-        return lines[lines.length - 1] || i18n("The command exited with code %1.", exitCode);
+        return lines[lines.length - 1] || i18nText("The command exited with code %1.", exitCode);
     }
 
     Timer {

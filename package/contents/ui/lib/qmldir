@@ -1,0 +1,5 @@
+singleton ShiftSession ShiftSession.qml
+ExecUtil ExecUtil.qml
+LocalSession LocalSession.qml
+PanelSettings PanelSettings.qml
+SettingsDraft SettingsDraft.qml
